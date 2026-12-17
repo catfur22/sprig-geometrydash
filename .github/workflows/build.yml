@@ -1,10 +1,9 @@
-
-name: Build SprigDash
+name: Build SprigDash UF2
 
 on:
-  workflow_dispatch:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,34 +13,36 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check project files
+        run: |
+          pwd
+          ls -la
+          find . -maxdepth 2 -iname 'cmakelists.txt'
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            cmake \
-            gcc-arm-none-eabi \
-            libnewlib-arm-none-eabi \
-            build-essential
+          sudo apt-get install -y cmake gcc-arm-none-eabi build-essential
 
-      - name: Download Pico SDK
+      - name: Build Pico SDK
         run: |
-          git clone --depth 1 --branch 2.1.1 \
-            https://github.com/raspberrypi/pico-sdk.git
+          git clone --depth 1 --branch 2.1.1 https://github.com/raspberrypi/pico-sdk.git
           cd pico-sdk
           git submodule update --init
 
-      - name: Build firmware
-        env:
-          PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
+      - name: Configure
         run: |
-          cmake -S . -B build
+          cmake -S . -B build -DPICO_SDK_PATH=$GITHUB_WORKSPACE/pico-sdk
+
+      - name: Compile
+        run: |
           cmake --build build -j4
 
       - name: Upload UF2
         uses: actions/upload-artifact@v4
         with:
-          name: SprigDash-UF2
+          name: SprigDash
           path: build/SprigDash.uf2
