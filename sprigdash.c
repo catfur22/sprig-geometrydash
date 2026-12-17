@@ -1,81 +1,90 @@
 
 #include "pico/stdlib.h"
 #include "hardware/spi.h"
-#include "hardware/pwm.h"
 #include <stdint.h>
 #include <stdbool.h>
 
-// Sprig hardware pins
-#define TFT_CS 20
-#define TFT_DC 22
+#define TFT_CS  20
+#define TFT_DC  22
 #define TFT_RST 26
 #define TFT_SCK 18
-#define TFT_TX 19
+#define TFT_TX  19
 
 #define BTN_W 5
-#define BTN_A 6
-#define BTN_S 7
-#define BTN_D 8
 
 #define WIDTH 128
 #define HEIGHT 160
-
-#define BLACK 0x0000
-#define WHITE 0xFFFF
-#define CYAN  0x07FF
-#define YELLOW 0xFFE0
-#define RED 0xF800
-
 #define GROUND 135
+
+#define BLACK  0x0000
+#define WHITE  0xFFFF
+#define CYAN   0x07FF
+#define YELLOW 0xFFE0
+#define RED    0xF800
 
 static float player_y = GROUND - 10;
 static float velocity = 0;
 static float obstacle_x = WIDTH;
 static int score = 0;
 static bool dead = false;
+static bool was_pressed = false;
 
-static inline void command(uint8_t c) {
-    gpio_put(TFT_CS, 0);
+static void cmd(uint8_t c) {
     gpio_put(TFT_DC, 0);
     spi_write_blocking(spi0, &c, 1);
-    gpio_put(TFT_CS, 1);
 }
 
-static inline void data(uint8_t d) {
-    gpio_put(TFT_CS, 0);
+static void dat(uint8_t d) {
     gpio_put(TFT_DC, 1);
     spi_write_blocking(spi0, &d, 1);
-    gpio_put(TFT_CS, 1);
 }
 
-static void pixel(int x, int y, uint16_t color) {
-    if (x < 0 || x >= WIDTH || y < 0 || y >= HEIGHT)
+static void window(int x, int y, int w, int h) {
+    gpio_put(TFT_CS, 0);
+
+    cmd(0x2A);
+    dat(0); dat(x);
+    dat(0); dat(x + w - 1);
+
+    cmd(0x2B);
+    dat(0); dat(y);
+    dat(0); dat(y + h - 1);
+
+    cmd(0x2C);
+    gpio_put(TFT_DC, 1);
+}
+
+static void fill(uint16_t color, int count) {
+    uint8_t buf[256];
+
+    for (int i = 0; i < 256; i += 2) {
+        buf[i] = color >> 8;
+        buf[i + 1] = color & 255;
+    }
+
+    while (count > 0) {
+        int n = count > 128 ? 128 : count;
+        spi_write_blocking(spi0, buf, n * 2);
+        count -= n;
+    }
+}
+
+static void rect(int x, int y, int w, int h, uint16_t color) {
+    if (x < 0 || y < 0 || x + w > WIDTH || y + h > HEIGHT)
         return;
 
-    command(0x2A);
-    data(0); data(x);
-    data(0); data(x);
-
-    command(0x2B);
-    data(0); data(y);
-    data(0); data(y);
-
-    command(0x2C);
-    gpio_put(TFT_CS, 0);
-    gpio_put(TFT_DC, 1);
-    uint8_t b[2] = {color >> 8, color & 255};
-    spi_write_blocking(spi0, b, 2);
+    window(x, y, w, h);
+    fill(color, w * h);
     gpio_put(TFT_CS, 1);
 }
 
-static void rect(int x, int y, int w, int h, uint16_t c) {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++)
-            pixel(i, j, c);
+static void clear(void) {
+    rect(0, 0, WIDTH, HEIGHT, BLACK);
 }
 
 static void display_init(void) {
     spi_init(spi0, 30000000);
+
     gpio_set_function(TFT_SCK, GPIO_FUNC_SPI);
     gpio_set_function(TFT_TX, GPIO_FUNC_SPI);
 
@@ -94,37 +103,41 @@ static void display_init(void) {
     gpio_put(TFT_RST, 1);
     sleep_ms(120);
 
-    command(0x01);
+    gpio_put(TFT_CS, 0);
+    cmd(0x01);
+    gpio_put(TFT_CS, 1);
     sleep_ms(150);
-    command(0x11);
-    sleep_ms(120);
-    command(0x3A);
-    data(0x05);
-    command(0x36);
-    data(0x58);
-    command(0x29);
-}
 
-static void clear(void) {
-    for (int y = 0; y < HEIGHT; y++)
-        for (int x = 0; x < WIDTH; x++)
-            pixel(x, y, BLACK);
+    gpio_put(TFT_CS, 0);
+    cmd(0x11);
+    gpio_put(TFT_CS, 1);
+    sleep_ms(120);
+
+    gpio_put(TFT_CS, 0);
+    cmd(0x3A);
+    dat(0x05);
+    gpio_put(TFT_CS, 1);
+
+    gpio_put(TFT_CS, 0);
+    cmd(0x36);
+    dat(0x58);
+    gpio_put(TFT_CS, 1);
+
+    gpio_put(TFT_CS, 0);
+    cmd(0x29);
+    gpio_put(TFT_CS, 1);
 }
 
 static void render(void) {
     clear();
 
-    // Ground
     rect(0, GROUND, WIDTH, 2, WHITE);
-
-    // Player
     rect(20, (int)player_y, 10, 10, CYAN);
-
-    // Obstacle
     rect((int)obstacle_x, GROUND - 12, 12, 12, RED);
 
-    // Score bar
-    rect(0, 0, score % WIDTH, 3, YELLOW);
+    int bar = score % WIDTH;
+    if (bar > 0)
+        rect(0, 0, bar, 3, YELLOW);
 }
 
 int main(void) {
@@ -137,44 +150,44 @@ int main(void) {
     display_init();
 
     while (true) {
+        bool pressed = !gpio_get(BTN_W);
+        bool jump = pressed && !was_pressed;
+        was_pressed = pressed;
+
         if (dead) {
-            if (!gpio_get(BTN_W)) {
+            if (jump) {
                 player_y = GROUND - 10;
                 velocity = 0;
                 obstacle_x = WIDTH;
                 score = 0;
                 dead = false;
             }
-            render();
-            sleep_ms(30);
-            continue;
+        } else {
+            if (jump && player_y >= GROUND - 10)
+                velocity = -5.5f;
+
+            velocity += 0.28f;
+            player_y += velocity;
+
+            if (player_y > GROUND - 10) {
+                player_y = GROUND - 10;
+                velocity = 0;
+            }
+
+            obstacle_x -= 2.5f;
+
+            if (obstacle_x < -12) {
+                obstacle_x = WIDTH;
+                score++;
+            }
+
+            if (obstacle_x < 30 &&
+                obstacle_x + 12 > 20 &&
+                player_y + 10 > GROUND - 12)
+                dead = true;
         }
-
-        if (!gpio_get(BTN_W) && player_y >= GROUND - 10)
-            velocity = -5.5f;
-
-        velocity += 0.28f;
-        player_y += velocity;
-
-        if (player_y > GROUND - 10) {
-            player_y = GROUND - 10;
-            velocity = 0;
-        }
-
-        obstacle_x -= 2.5f;
-
-        if (obstacle_x < -12) {
-            obstacle_x = WIDTH;
-            score++;
-        }
-
-        if (obstacle_x < 30 &&
-            obstacle_x + 12 > 20 &&
-            player_y + 10 > GROUND - 12)
-            dead = true;
 
         render();
         sleep_ms(16);
     }
 }
-
